@@ -5,6 +5,9 @@ on:
   schedule:
     - cron: '0 */6 * * *' # Checks every 6 hours
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,11 +16,9 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Install build dependencies
-        run: pacman -Syu --noconfirm base-devel curl jq 7zip git
+        run: pacman -Syu --noconfirm base-devel curl jq 7zip
 
       - name: Check latest release
         id: release
@@ -27,14 +28,9 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-          if git ls-remote --heads origin gh-pages | grep -q gh-pages; then
-            git fetch origin gh-pages
-            CURRENT=$(git show origin/gh-pages:latest_version 2>/dev/null || echo "")
-          else
-            CURRENT=""
-          fi
+          CURRENT_TAG=$(curl -fsSL "https://api.github.com/repos/${{ github.repository }}/releases/latest" 2>/dev/null | jq -r '.tag_name // ""' || echo "")
 
-          if [ "$CURRENT" = "$VERSION" ]; then
+          if [ "$CURRENT_TAG" = "$TAG" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -47,7 +43,7 @@ jobs:
           TAG="${{ steps.release.outputs.tag }}"
 
           useradd -m builder
-          mkdir -p /home/builder/pkg /home/builder/repo
+          mkdir -p /home/builder/pkg ./repo
 
           cat << EOF > /home/builder/pkg/PKGBUILD
           pkgname=xtraplus-desktop-bin
@@ -84,19 +80,22 @@ jobs:
           chown -R builder:builder /home/builder
           runuser -u builder -- bash -lc 'cd /home/builder/pkg && makepkg -d --noconfirm'
 
-          cp /home/builder/pkg/*.pkg.tar.zst /home/builder/repo/
-          cd /home/builder/repo
+          cp /home/builder/pkg/*.pkg.tar.zst ./repo/
+          cd ./repo
           repo-add xtraplus.db.tar.gz *.pkg.tar.zst
-          # Replace symlinks with real files (GitHub Pages doesn't serve symlinks)
           rm -f xtraplus.db xtraplus.files
           cp xtraplus.db.tar.gz xtraplus.db
           cp xtraplus.files.tar.gz xtraplus.files
-          echo "${VERSION}" > latest_version
 
-      - name: Deploy to GitHub Pages
+      - name: Publish GitHub Release
         if: steps.release.outputs.skip != 'true'
-        uses: peaceiris/actions-gh-pages@v4
+        uses: softprops/action-gh-release@v2
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: /home/builder/repo
-          publish_branch: gh-pages
+          tag_name: ${{ steps.release.outputs.tag }}
+          name: XtraPlus Desktop ${{ steps.release.outputs.tag }}
+          files: |
+            repo/xtraplus.db
+            repo/xtraplus.db.tar.gz
+            repo/xtraplus.files
+            repo/xtraplus.files.tar.gz
+            repo/*.pkg.tar.zst
