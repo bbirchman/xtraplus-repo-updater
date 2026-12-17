@@ -82,7 +82,7 @@ jobs:
           EOF
 
           chown -R builder:builder /home/builder
-          runuser -u builder -- bash -lc 'cd /home/builder/pkg && makepkg -s --noconfirm'
+          runuser -u builder -- bash -lc 'cd /home/builder/pkg && makepkg -d --noconfirm'
 
           cp /home/builder/pkg/*.pkg.tar.zst /home/builder/repo/
           cd /home/builder/repo
