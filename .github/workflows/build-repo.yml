@@ -1,0 +1,102 @@
+name: Build xtraplus-desktop-bin Pacman Repo
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *' # Checks every 6 hours
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm base-devel curl jq 7zip git
+
+      - name: Check latest release
+        id: release
+        run: |
+          TAG=$(curl -fsSL https://api.github.com/repos/razeNFR/XtraPlus-Desktop/releases/latest | jq -r '.tag_name')
+          VERSION="${TAG#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          if git ls-remote --heads origin gh-pages | grep -q gh-pages; then
+            git fetch origin gh-pages
+            CURRENT=$(git show origin/gh-pages:latest_version 2>/dev/null || echo "")
+          else
+            CURRENT=""
+          fi
+
+          if [ "$CURRENT" = "$VERSION" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build package and pacman database
+        if: steps.release.outputs.skip != 'true'
+        run: |
+          VERSION="${{ steps.release.outputs.version }}"
+          TAG="${{ steps.release.outputs.tag }}"
+
+          useradd -m builder
+          mkdir -p /home/builder/pkg /home/builder/repo
+
+          cat << EOF > /home/builder/pkg/PKGBUILD
+          pkgname=xtraplus-desktop-bin
+          pkgver=${VERSION}
+          pkgrel=1
+          pkgdesc="Desktop Twitch client (Windows build wrapped with Wine)"
+          arch=('x86_64')
+          url="https://github.com/razeNFR/XtraPlus-Desktop"
+          license=('custom')
+          depends=('wine')
+          makedepends=('7zip')
+          noextract=("XtraPlus-Desktop-Setup-\${pkgver}.exe")
+          source=("XtraPlus-Desktop-Setup-\${pkgver}.exe::https://github.com/razeNFR/XtraPlus-Desktop/releases/download/${TAG}/XtraPlus-Desktop-Setup-\${pkgver}.exe")
+          sha256sums=('SKIP')
+
+          package() {
+              7z x -y "\${srcdir}/XtraPlus-Desktop-Setup-\${pkgver}.exe" -o"\${srcdir}/nsis"
+              install -dm755 "\${pkgdir}/opt/xtraplus-desktop"
+              7z x -y "\${srcdir}/nsis/\\\$PLUGINSDIR/app-64.7z" -o"\${pkgdir}/opt/xtraplus-desktop"
+
+              install -dm755 "\${pkgdir}/usr/bin"
+              cat << 'WRAPPER' > "\${pkgdir}/usr/bin/xtraplus-desktop"
+          #!/usr/bin/env bash
+          export WINEPREFIX="\${XDG_DATA_HOME:-\$HOME/.local/share}/xtraplus-desktop/wineprefix"
+          export WINEDLLOVERRIDES="windows.ui,dcomp,uiautomationcore="
+          mkdir -p "\$WINEPREFIX"
+          cd /opt/xtraplus-desktop || exit 1
+          exec wine XtraPlus-Desktop.exe --no-sandbox --disable-gpu --disable-direct-composition "\$@"
+          WRAPPER
+              chmod 755 "\${pkgdir}/usr/bin/xtraplus-desktop"
+          }
+          EOF
+
+          chown -R builder:builder /home/builder
+          runuser -u builder -- bash -lc 'cd /home/builder/pkg && makepkg -s --noconfirm'
+
+          cp /home/builder/pkg/*.pkg.tar.zst /home/builder/repo/
+          cd /home/builder/repo
+          repo-add xtraplus.db.tar.gz *.pkg.tar.zst
+          # Replace symlinks with real files (GitHub Pages doesn't serve symlinks)
+          rm -f xtraplus.db xtraplus.files
+          cp xtraplus.db.tar.gz xtraplus.db
+          cp xtraplus.files.tar.gz xtraplus.files
+          echo "${VERSION}" > latest_version
+
+      - name: Deploy to GitHub Pages
+        if: steps.release.outputs.skip != 'true'
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: /home/builder/repo
+          publish_branch: gh-pages
